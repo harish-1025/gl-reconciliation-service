@@ -18,13 +18,16 @@ class ReconciliationServiceTest {
     @Test
     void reconcilesTheDemoExtractsByKeyDespiteDifferentRowOrder() throws Exception {
         var reader = new ClosingBalanceCsvReader();
-        var results = service.compare(reader.read(sample("source-of-truth.csv")),
-                reader.read(sample("reported.csv")));
+        var results = service.compare(reader.read(sample("Entries_Interest.csv")),
+                reader.read(sample("GL_Balance.csv")));
 
         assertEquals(List.of(
-                result("L101", "PRINCIPAL", "1000.00", "1000.00", "0.00", BalanceComparison.Status.MATCHED),
-                result("L101", "ACCRUED_INTEREST", "100.00", "95.00", "5.00", BalanceComparison.Status.MISMATCH),
-                result("L102", "ACCRUED_INTEREST", "80.00", "85.00", "-5.00", BalanceComparison.Status.MISMATCH)),
+                result("L101", "ACCPRINCIPALINT", "100.00", "95.00", "5.00", BalanceComparison.Status.MISMATCH),
+                result("L101", "ACCPRINCIPALINTSP", "40.00", "40.00", "0.00", BalanceComparison.Status.MATCHED),
+                result("L102", "DUEPRINCIPALINT", "80.00", "85.00", "-5.00", BalanceComparison.Status.MISMATCH),
+                result("L102", "DUEPRINCIPALINTSP", "25.00", "25.00", "0.00", BalanceComparison.Status.MATCHED),
+                result("L103", "PDLPRINCIPALINT", "60.00", "60.00", "0.00", BalanceComparison.Status.MATCHED),
+                result("L103", "PDLPRINCIPALINTSP", "15.00", "15.00", "0.00", BalanceComparison.Status.MATCHED)),
                 results);
     }
 

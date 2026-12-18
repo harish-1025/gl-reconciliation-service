@@ -8,14 +8,19 @@ Run the commands from the repository root with Java 17 or later and Maven.
 
 ```sh
 mvn verify
-java -jar reconciliation-service/target/reconciliation-service-0.1.0-SNAPSHOT.jar 2026-11-06-COB samples/source-of-truth.csv samples/reported.csv
+java -jar reconciliation-service/target/reconciliation-service-0.1.0-SNAPSHOT.jar 2026-11-06-COB samples/Entries_Interest.csv samples/GL_Balance.csv
 ```
 
-| Loan | Balance type | Source of truth | Reported | Difference |
+The demo uses `Entries_Interest.csv` as the source of truth and `GL_Balance.csv` as the reported extract. Both synthetic files use the same closing-balance columns.
+
+| Loan | Balance type | Entries Interest | GL Balance | Difference |
 | --- | --- | ---: | ---: | ---: |
-| L101 | Principal | 1000.00 | 1000.00 | 0.00 |
-| L101 | Accrued interest | 100.00 | 95.00 | +5.00 |
-| L102 | Accrued interest | 80.00 | 85.00 | -5.00 |
+| L101 | ACCPRINCIPALINT | 100.00 | 95.00 | +5.00 |
+| L101 | ACCPRINCIPALINTSP | 40.00 | 40.00 | 0.00 |
+| L102 | DUEPRINCIPALINT | 80.00 | 85.00 | -5.00 |
+| L102 | DUEPRINCIPALINTSP | 25.00 | 25.00 | 0.00 |
+| L103 | PDLPRINCIPALINT | 60.00 | 60.00 | 0.00 |
+| L103 | PDLPRINCIPALINTSP | 15.00 | 15.00 | 0.00 |
 
 Each invocation handles one accounting cycle. Feed both CSVs for that cycle. Rows match by loan ID, balance type, and currency, so the order of rows is irrelevant. The application subtracts the reported amount from the source-of-truth amount with Java `BigDecimal`. Missing counterparts are reported independently. A repeated key within one extract is rejected because this input contract expects one closing balance per key.
 
