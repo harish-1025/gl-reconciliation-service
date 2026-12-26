@@ -1,4 +1,6 @@
-package dev.reconciliation;
+package dev.reconciliation.service;
+
+import dev.reconciliation.entity.BalanceSnapshot;
 
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -14,7 +16,7 @@ import org.apache.commons.csv.DuplicateHeaderMode;
 import org.springframework.stereotype.Component;
 
 @Component
-class ClosingBalanceCsvReader {
+public class ClosingBalanceCsvReader {
     private static final List<String> REQUIRED_COLUMNS = List.of("loan_id", "balance_type", "currency", "amount");
     private static final CSVFormat FORMAT = CSVFormat.DEFAULT.builder()
             .setHeader()
@@ -23,7 +25,7 @@ class ClosingBalanceCsvReader {
             .setTrim(true)
             .get();
 
-    List<BalanceSnapshot> read(Path input) throws IOException {
+    public List<BalanceSnapshot> read(Path input) throws IOException {
         try (var reader = Files.newBufferedReader(input); var parser = FORMAT.parse(reader)) {
             if (!parser.getHeaderNames().containsAll(REQUIRED_COLUMNS)) {
                 throw new IllegalArgumentException(input.getFileName() + " must contain " + REQUIRED_COLUMNS);

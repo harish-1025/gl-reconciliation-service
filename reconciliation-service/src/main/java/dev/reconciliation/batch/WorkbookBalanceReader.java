@@ -1,0 +1,114 @@
+package dev.reconciliation.batch;
+
+import dev.reconciliation.entity.BalanceSnapshot;
+import org.apache.poi.ss.usermodel.*;
+import org.apache.poi.xssf.usermodel.XSSFCell;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import org.springframework.batch.infrastructure.item.support.AbstractItemCountingItemStreamItemReader;
+
+import java.math.BigDecimal;
+import java.nio.file.Path;
+import java.util.*;
+
+public class WorkbookBalanceReader extends AbstractItemCountingItemStreamItemReader<BalanceSnapshot> {
+    private static final List<String> REQUIRED = List.of("loan_id", "balance_type", "currency", "amount");
+    private final Path input;
+    private Workbook workbook;
+    private Iterator<Row> rows;
+    private final Map<String, Integer> columns = new HashMap<>();
+    private boolean foundBalance;
+
+    public WorkbookBalanceReader(Path input) {
+        this.input = input;
+        setName("closingBalanceWorkbook");
+    }
+
+    @Override
+    protected void doOpen() throws Exception {
+        workbook = WorkbookFactory.create(input.toFile(), null, true);
+        try {
+            if (!(workbook instanceof XSSFWorkbook) || workbook.getNumberOfSheets() != 1) {
+                throw new IllegalArgumentException("Expected one worksheet in an XLSX workbook");
+            }
+            rows = workbook.getSheetAt(0).iterator();
+            if (!rows.hasNext()) {
+                throw new IllegalArgumentException("Missing header row");
+            }
+            Row header = rows.next();
+            for (Cell cell : header) {
+                if (cell.getCellType() == CellType.STRING) {
+                    String value = cell.getStringCellValue().strip();
+                    if (columns.putIfAbsent(value, cell.getColumnIndex()) != null) {
+                        throw new IllegalArgumentException("Duplicate column in header");
+                    }
+                }
+            }
+            if (!columns.keySet().containsAll(REQUIRED)) {
+                throw new IllegalArgumentException("Required columns: " + REQUIRED);
+            }
+        } catch (Exception e) {
+            doClose();
+            throw e;
+        }
+    }
+
+    @Override
+    protected BalanceSnapshot doRead() {
+        while (rows.hasNext()) {
+            Row row = rows.next();
+            if (row.cellIterator().hasNext() && !isBlank(row)) {
+                try {
+                    var key = new BalanceSnapshot.Key(text(row,"loan_id"), text(row,"balance_type"),
+                            Currency.getInstance(text(row,"currency")));
+                    Cell cell = row.getCell(columns.get("amount"));
+                    BigDecimal amount = cell != null && cell.getCellType() == CellType.NUMERIC
+                            ? new BigDecimal(((XSSFCell) cell).getRawValue())
+                            : new BigDecimal(text(row,"amount"));
+                    BigDecimal significant = amount.stripTrailingZeros();
+                    if (significant.scale() > 8 || significant.precision() - significant.scale() > 16) {
+                        throw new IllegalArgumentException("Amount exceeds database precision");
+                    }
+                    foundBalance = true;
+                    return new BalanceSnapshot(key, amount);
+                } catch (IllegalArgumentException invalid) {
+                    throw new IllegalArgumentException("Invalid worksheet row " + (row.getRowNum()+1)
+                            + ": " + invalid.getMessage(), invalid);
+                }
+            }
+        }
+        if (!foundBalance) {
+            throw new IllegalArgumentException("Workbook contains no balance rows");
+        }
+        return null;
+    }
+
+    private boolean isBlank(Row row) {
+        for (Cell cell : row) {
+            if (cell.getCellType() != CellType.BLANK
+                    && !(cell.getCellType() == CellType.STRING && cell.getStringCellValue().isBlank())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private String text(Row row, String name) {
+        Cell cell = row.getCell(columns.get(name));
+        if (cell == null || cell.getCellType() != CellType.STRING) {
+            throw new IllegalArgumentException("Expected text in " + name);
+        }
+        String value = cell.getStringCellValue().strip();
+        if (value.isEmpty() || value.length() > 100) {
+            throw new IllegalArgumentException("Invalid length for " + name);
+        }
+        return value;
+    }
+
+    @Override
+    protected void doClose() throws Exception {
+        if (workbook != null) {
+            workbook.close();
+            workbook = null;
+        }
+    }
+}

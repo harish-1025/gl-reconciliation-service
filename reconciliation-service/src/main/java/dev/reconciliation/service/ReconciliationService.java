@@ -1,4 +1,7 @@
-package dev.reconciliation;
+package dev.reconciliation.service;
+
+import dev.reconciliation.entity.BalanceSnapshot;
+import dev.reconciliation.entity.BalanceComparison;
 
 import java.math.BigDecimal;
 import java.util.LinkedHashMap;
@@ -9,8 +12,8 @@ import java.util.Map;
 import org.springframework.stereotype.Service;
 
 @Service
-class ReconciliationService {
-    List<BalanceComparison> compare(List<BalanceSnapshot> sourceOfTruth, List<BalanceSnapshot> reported) {
+public class ReconciliationService {
+    public List<BalanceComparison> compare(List<BalanceSnapshot> sourceOfTruth, List<BalanceSnapshot> reported) {
         var authoritativeAmounts = index(sourceOfTruth, "Source of truth");
         var reportedAmounts = index(reported, "Reported extract");
         var keys = new LinkedHashSet<>(authoritativeAmounts.keySet());
@@ -31,7 +34,7 @@ class ReconciliationService {
         return amounts;
     }
 
-    private static BalanceComparison compareAmounts(
+    public static BalanceComparison compareAmounts(
             BalanceSnapshot.Key key, BigDecimal authoritative, BigDecimal reported) {
         if (authoritative == null) {
             return new BalanceComparison(key, BalanceComparison.Status.MISSING_SOURCE_OF_TRUTH,

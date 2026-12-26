@@ -1,12 +1,14 @@
 package dev.reconciliation;
 
+import dev.reconciliation.entity.*;
+import dev.reconciliation.service.*;
+
 import java.math.BigDecimal;
 import java.nio.file.Path;
 
 import org.springframework.boot.CommandLineRunner;
-import org.springframework.stereotype.Component;
 
-@Component
+
 class ReconciliationDemo implements CommandLineRunner {
     private final ClosingBalanceCsvReader reader;
     private final ReconciliationService reconciliation;

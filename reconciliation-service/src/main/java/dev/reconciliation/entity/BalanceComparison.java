@@ -1,15 +1,15 @@
-package dev.reconciliation;
+package dev.reconciliation.entity;
 
 import java.math.BigDecimal;
 
-record BalanceComparison(
+public record BalanceComparison(
         BalanceSnapshot.Key key,
         Status status,
         BigDecimal authoritativeAmount,
         BigDecimal reportedAmount,
         BigDecimal difference) {
 
-    enum Status {
+    public enum Status {
         MATCHED,
         MISMATCH,
         MISSING_SOURCE_OF_TRUTH,

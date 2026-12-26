@@ -1,0 +1,7 @@
+package dev.reconciliation.entity;
+
+import java.util.List;
+import java.util.UUID;
+
+public record RunView(UUID id, String cycle, String status, String failure,
+                      List<ExtractType> received, long matches, long discrepancies) {}
