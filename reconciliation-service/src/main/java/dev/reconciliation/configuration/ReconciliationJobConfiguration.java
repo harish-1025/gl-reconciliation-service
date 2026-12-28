@@ -5,6 +5,7 @@ import dev.reconciliation.entity.*;
 import dev.reconciliation.service.ReconciliationService;
 import dev.reconciliation.service.UploadService;
 import dev.reconciliation.service.ArtifactService;
+import dev.reconciliation.service.AdjustmentVerificationService;
 import org.springframework.batch.infrastructure.repeat.RepeatStatus;
 import org.springframework.batch.core.configuration.annotation.StepScope;
 import org.springframework.batch.core.job.Job;
@@ -42,7 +43,8 @@ public class ReconciliationJobConfiguration {
                                               @Value("#{stepExecution.stepName}") String stepName) {
         UUID runId = UUID.fromString(id);
         return chunk -> jdbc.batchUpdate("""
-                insert into recon_balance(run_id,source,loan_id,balance_type,currency,amount) values(?,?,?,?,?,?)
+                insert into recon_balance(run_id,source,loan_id,balance_type,currency,amount,debit,credit,opening_balance)
+                values(?,?,?,?,?,?,?,?,?)
                 """, chunk.getItems(), chunk.size(), (ps, row) -> {
                     ps.setObject(1, runId);
                     ps.setString(2, stepName);
@@ -50,6 +52,9 @@ public class ReconciliationJobConfiguration {
                     ps.setString(4, row.key().balanceType());
                     ps.setString(5, row.key().currency().getCurrencyCode());
                     ps.setBigDecimal(6, row.amount());
+                    ps.setBigDecimal(7, row.debit());
+                    ps.setBigDecimal(8, row.credit());
+                    ps.setBigDecimal(9, row.openingBalance());
                 });
     }
 
@@ -63,7 +68,11 @@ public class ReconciliationJobConfiguration {
                 .sql("""
                         select loan_id, balance_type, currency,
                             max(case when source='ENTRIES_INTEREST' then amount end) authoritative,
-                            max(case when source='GL_BALANCE' then amount end) reported
+                            max(case when source='GL_BALANCE' then amount end) reported,
+                            max(case when source='GL_BALANCE' then debit end)
+                                - max(case when source='ENTRIES_INTEREST' then debit end) feeder_debit,
+                            max(case when source='ENTRIES_INTEREST' then credit end)
+                                - max(case when source='GL_BALANCE' then credit end) feeder_credit
                         from recon_balance where run_id=?
                         group by loan_id,balance_type,currency order by loan_id,balance_type,currency
                         """)
@@ -71,7 +80,8 @@ public class ReconciliationJobConfiguration {
                 .rowMapper((rs,n) -> ReconciliationService.compareAmounts(
                         new BalanceSnapshot.Key(rs.getString("loan_id"),rs.getString("balance_type"),
                                 Currency.getInstance(rs.getString("currency"))),
-                        rs.getBigDecimal("authoritative"),rs.getBigDecimal("reported")))
+                        rs.getBigDecimal("authoritative"),rs.getBigDecimal("reported"))
+                        .withFeederAmounts(rs.getBigDecimal("feeder_debit"), rs.getBigDecimal("feeder_credit")))
                 .build();
     }
 
@@ -81,7 +91,7 @@ public class ReconciliationJobConfiguration {
         UUID runId = UUID.fromString(id);
         return chunk -> jdbc.batchUpdate("""
                 insert into recon_result(run_id,loan_id,balance_type,currency,status,authoritative_amount,
-                    reported_amount,difference) values(?,?,?,?,?,?,?,?)
+                    reported_amount,difference,feeder_debit,feeder_credit) values(?,?,?,?,?,?,?,?,?,?)
                 """, chunk.getItems(), chunk.size(), (ps, row) -> {
                     ps.setObject(1, runId);
                     ps.setString(2, row.key().loanId());
@@ -91,11 +101,14 @@ public class ReconciliationJobConfiguration {
                     ps.setBigDecimal(6, row.authoritativeAmount());
                     ps.setBigDecimal(7, row.reportedAmount());
                     ps.setBigDecimal(8, row.difference());
+                    ps.setBigDecimal(9, row.feederDebit());
+                    ps.setBigDecimal(10, row.feederCredit());
                 });
     }
 
     @Bean
     Job reconcile(JobRepository jobs, PlatformTransactionManager transactions, ArtifactService artifacts,
+                  AdjustmentVerificationService verification,
                   WorkbookBalanceReader workbookReader, ItemWriter<BalanceSnapshot> balanceWriter,
                   JdbcCursorItemReader<BalanceComparison> comparisonReader, ItemWriter<BalanceComparison> resultWriter,
                   @Value("${reconciliation.chunk-size}") int chunkSize) {
@@ -105,7 +118,13 @@ public class ReconciliationJobConfiguration {
                 .transactionManager(transactions).reader(comparisonReader).writer(resultWriter).build();
         Step worksheet = exportStep("prepareWorksheet", RunArtifact.WORKSHEET, jobs, transactions, artifacts);
         Step draft = exportStep("prepareFeederDraft", RunArtifact.FEEDER_DRAFT, jobs, transactions, artifacts);
-        return new JobBuilder("reconcile",jobs).start(entries).next(gl).next(compare).next(worksheet).next(draft).build();
+        Step verify = new StepBuilder("verifyAdjustments", jobs).tasklet((contribution, context) -> {
+            String id = contribution.getStepExecution().getJobParameters().getString("runId");
+            verification.verify(UUID.fromString(id));
+            return RepeatStatus.FINISHED;
+        }, transactions).build();
+        return new JobBuilder("reconcile",jobs).start(entries).next(gl).next(compare).next(worksheet)
+                .next(verify).next(draft).build();
     }
 
     private Step exportStep(String name, RunArtifact artifact, JobRepository jobs,

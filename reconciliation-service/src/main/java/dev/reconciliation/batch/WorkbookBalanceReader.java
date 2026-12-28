@@ -60,16 +60,11 @@ public class WorkbookBalanceReader extends AbstractItemCountingItemStreamItemRea
                 try {
                     var key = new BalanceSnapshot.Key(text(row,"loan_id"), text(row,"balance_type"),
                             Currency.getInstance(text(row,"currency")));
-                    Cell cell = row.getCell(columns.get("amount"));
-                    BigDecimal amount = cell != null && cell.getCellType() == CellType.NUMERIC
-                            ? new BigDecimal(((XSSFCell) cell).getRawValue())
-                            : new BigDecimal(text(row,"amount"));
-                    BigDecimal significant = amount.stripTrailingZeros();
-                    if (significant.scale() > 8 || significant.precision() - significant.scale() > 16) {
-                        throw new IllegalArgumentException("Amount exceeds database precision");
-                    }
+                    BigDecimal amount = decimal(row, "amount");
+                    if (amount == null) throw new IllegalArgumentException("Missing amount");
                     foundBalance = true;
-                    return new BalanceSnapshot(key, amount);
+                    return new BalanceSnapshot(key, amount, decimal(row, "debit"), decimal(row, "credit"),
+                            decimal(row, "opening_balance"));
                 } catch (IllegalArgumentException invalid) {
                     throw new IllegalArgumentException("Invalid worksheet row " + (row.getRowNum()+1)
                             + ": " + invalid.getMessage(), invalid);
@@ -80,6 +75,20 @@ public class WorkbookBalanceReader extends AbstractItemCountingItemStreamItemRea
             throw new IllegalArgumentException("Workbook contains no balance rows");
         }
         return null;
+    }
+
+    private BigDecimal decimal(Row row, String name) {
+        Integer index = columns.get(name);
+        Cell cell = index == null ? null : row.getCell(index, Row.MissingCellPolicy.RETURN_BLANK_AS_NULL);
+        if (cell == null || (cell.getCellType() == CellType.STRING && cell.getStringCellValue().isBlank())) return null;
+        BigDecimal value = cell.getCellType() == CellType.NUMERIC
+                ? new BigDecimal(((XSSFCell) cell).getRawValue())
+                : new BigDecimal(text(row, name));
+        BigDecimal significant = value.stripTrailingZeros();
+        if (significant.scale() > 8 || significant.precision() - significant.scale() > 16) {
+            throw new IllegalArgumentException(name + " exceeds database precision");
+        }
+        return value;
     }
 
     private boolean isBlank(Row row) {

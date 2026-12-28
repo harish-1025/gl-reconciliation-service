@@ -62,13 +62,16 @@ public class ArtifactService {
         try (var out = Files.newBufferedWriter(target, StandardCharsets.UTF_8);
              var csv = new CSVPrinter(out, CSVFormat.DEFAULT)) {
             csv.printRecord("RUN_ID", "CYCLE", "PN_NUMBER", "BALANCE_TYPE", "CURRENCY", "WS_DIFF_GL_MINUS_ENTRIES",
-                    "REQUIRED_CHANGE_ENTRIES_MINUS_GL", "DEBIT_AMOUNT", "CREDIT_AMOUNT", "GL_ACCOUNT", "STATUS");
+                    "REQUIRED_CHANGE_ENTRIES_MINUS_GL", "DEBIT_AMOUNT", "CREDIT_AMOUNT", "GL_ACCOUNT", "STATUS",
+                    "FDR_DEBIT", "FDR_CREDIT");
             while (rows.hasNext()) {
                 var row = rows.next();
                 var key = row.key();
                 csv.printRecord(id, spreadsheetText(cycle), spreadsheetText(key.loanId()), spreadsheetText(key.balanceType()),
                         key.currency(), row.difference().negate().toPlainString(), row.difference().toPlainString(),
-                        "", "", "", "DRAFT_PENDING_MAPPING");
+                        "", "", "", "DRAFT_PENDING_MAPPING",
+                        row.feederDebit() == null ? "" : row.feederDebit().toPlainString(),
+                        row.feederCredit() == null ? "" : row.feederCredit().toPlainString());
             }
         }
     }

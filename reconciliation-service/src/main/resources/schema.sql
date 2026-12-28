@@ -36,3 +36,16 @@ create table if not exists recon_result (
     primary key(run_id, loan_id, balance_type, currency)
 );
 create index if not exists recon_run_queue_idx on recon_run(status, created_at);
+
+alter table recon_balance add column if not exists debit numeric(24,8);
+alter table recon_balance add column if not exists credit numeric(24,8);
+alter table recon_balance add column if not exists opening_balance numeric(24,8);
+alter table recon_result add column if not exists feeder_debit numeric(25,8);
+alter table recon_result add column if not exists feeder_credit numeric(25,8);
+alter table recon_run add column if not exists verification_done boolean not null default false;
+
+create table if not exists recon_review_pn (
+    run_id uuid not null references recon_run(id),
+    loan_id varchar(100) not null,
+    primary key (run_id, loan_id)
+);

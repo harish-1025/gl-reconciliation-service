@@ -8,6 +8,7 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Map;
+import java.util.List;
 import java.util.UUID;
 
 import org.junit.jupiter.api.*;
@@ -22,6 +23,8 @@ import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import dev.reconciliation.service.AdjustmentVerificationService;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
@@ -72,6 +75,7 @@ class WorkbookRunApiTest {
             assertEquals("COMPLETED", result.get("status").asString(), result::toString);
             assertEquals(4, result.get("matches").asInt());
             assertEquals(2, result.get("discrepancies").asInt());
+            assertIssues(result, List.of("L101", "L102", "L103"));
             JsonNode rows = api.get().uri("/api/runs/{id}/discrepancies", id).retrieve().body(JsonNode.class);
             assertEquals(2,rows.size());
             assertEquals("L101",rows.get(0).get("key").get("loanId").asString());
@@ -90,6 +94,7 @@ class WorkbookRunApiTest {
         upload(id,"gl-balance",broken);
         var status = terminalRun(id);
         assertEquals("FAILED",status.get("status").asString(), status::toString);
+        assertEquals("NOT_RUN", status.get("verificationStatus").asString());
         assertEquals(409, assertThrows(RestClientResponseException.class, () -> artifact(id, "worksheet"))
                 .getStatusCode().value());
         assertEquals(409, assertThrows(RestClientResponseException.class,
@@ -140,18 +145,21 @@ class WorkbookRunApiTest {
     @Test
     void missingCounterpartRemainsVisibleAndHeaderOnlyDraftIsDownloadable() throws Exception {
         String id = createRun();
-        var entries = new ClassPathResource("samples/Entries_Interest.xlsx");
+        var entries = new ClassPathResource("samples/verification/GL_Balance.xlsx");
         upload(id, "entries-interest", entries);
         try (var input = entries.getInputStream(); var book = new XSSFWorkbook(input);
              var bytes = new ByteArrayOutputStream()) {
             var sheet = book.getSheetAt(0);
-            sheet.removeRow(sheet.getRow(1));
+            // In this workbook the L101/ACCPRINCIPALINT record is the fifth data row.
+            sheet.removeRow(sheet.getRow(5));
             book.write(bytes);
             upload(id, "gl-balance", new ByteArrayResource(bytes.toByteArray()) {
                 @Override public String getFilename() { return "missing.xlsx"; }
             });
         }
-        assertEquals("COMPLETED", terminalRun(id).get("status").asString());
+        var result = terminalRun(id);
+        assertEquals("COMPLETED", result.get("status").asString());
+        assertIssues(result, List.of("L101"));
         assertTrue(draft(id).isEmpty());
         try (var book = new XSSFWorkbook(new ByteArrayInputStream(artifact(id, "worksheet")))) {
             var row = book.getSheet("WS").getRow(1);
@@ -160,6 +168,57 @@ class WorkbookRunApiTest {
             assertNull(row.getCell(5));
             assertNull(row.getCell(6));
         }
+    }
+
+    @Test
+    void reportsOnlyDistinctProblemLoansAndPublishesPreparedAmounts() throws Exception {
+        String id = createRun();
+        var pending = upload(id, "gl-balance", new ClassPathResource("samples/verification/GL_Balance.xlsx"));
+        assertEquals("PENDING", pending.get("verificationStatus").asString());
+        assertTrue(pending.get("issueCount").isNull());
+        upload(id, "entries-interest", new ClassPathResource("samples/verification/Entries_Interest.xlsx"));
+        var result = terminalRun(id);
+        assertEquals("COMPLETED", result.get("status").asString(), result::toString);
+        assertIssues(result, List.of("L103"));
+        try (var book = new XSSFWorkbook(new ByteArrayInputStream(artifact(id, "worksheet")))) {
+            assertEquals(3, book.getNumberOfSheets());
+            var row = book.getSheet("WS").getRow(1);
+            assertEquals(7, row.getCell(8).getNumericCellValue());
+            assertEquals(12, row.getCell(9).getNumericCellValue());
+        }
+        var line = draft(id).get(0);
+        assertEquals(0, new BigDecimal(line.get("FDR_DEBIT")).compareTo(new BigDecimal("7")));
+        assertEquals(0, new BigDecimal(line.get("FDR_CREDIT")).compareTo(new BigDecimal("12")));
+    }
+
+    @Test
+    void passingRunCanDetectOffsettingErrorsInPersistedFeederLegsAndNonzeroOpening() {
+        String id = createRun();
+        var balanced = new ClassPathResource("samples/verification/GL_Balance.xlsx");
+        upload(id, "gl-balance", balanced);
+        upload(id, "entries-interest", balanced);
+        var result = terminalRun(id);
+        assertEquals("COMPLETED", result.get("status").asString(), result::toString);
+        assertIssues(result, List.of());
+
+        // Keep the reconstructed closing balance unchanged while making each saved leg wrong.
+        var db = context.getBean(JdbcClient.class);
+        UUID runId = UUID.fromString(id);
+        db.sql("update recon_result set feeder_debit=1, feeder_credit=1 where run_id=? and loan_id='L101'")
+                .param(runId).update();
+        db.sql("update recon_balance set opening_balance=5 where run_id=? and source='ENTRIES_INTEREST' and loan_id='L102'")
+                .param(runId).update();
+        var verification = context.getBean(AdjustmentVerificationService.class);
+        verification.verify(runId);
+        verification.verify(runId);
+        var rechecked = api.get().uri("/api/runs/{id}", id).retrieve().body(JsonNode.class);
+        assertIssues(rechecked, List.of("L101", "L102"));
+    }
+
+    private void assertIssues(JsonNode run, List<String> expected) {
+        assertEquals(expected.isEmpty() ? "PASSED" : "REVIEW_REQUIRED", run.get("verificationStatus").asString());
+        assertEquals(expected.size(), run.get("issueCount").asInt());
+        assertEquals(expected, run.get("pnsForReview").valueStream().map(JsonNode::asString).toList());
     }
 
     private byte[] artifact(String id, String kind) {

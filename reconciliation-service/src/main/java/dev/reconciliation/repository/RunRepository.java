@@ -11,6 +11,7 @@ import org.springframework.stereotype.Repository;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Currency;
 import java.util.List;
 import java.util.Optional;
@@ -42,7 +43,9 @@ public class RunRepository {
 
     public RunView view(UUID id) {
         return db.sql("""
-                select r.id, r.cycle, r.status, r.failure,
+                select r.id, r.cycle, r.status, r.failure, r.verification_done,
+                    array(select p.loan_id from recon_review_pn p where p.run_id=r.id
+                          and r.status='COMPLETED' order by p.loan_id) review_pns,
                     exists(select 1 from recon_upload where run_id=r.id and source='ENTRIES_INTEREST') has_entries,
                     exists(select 1 from recon_upload where run_id=r.id and source='GL_BALANCE') has_gl,
                     (select count(*) from recon_result where run_id=r.id and status='MATCHED') matches,
@@ -54,8 +57,18 @@ public class RunRepository {
                     List<ExtractType> received = new ArrayList<>(2);
                     if (rs.getBoolean("has_entries")) received.add(ExtractType.ENTRIES_INTEREST);
                     if (rs.getBoolean("has_gl")) received.add(ExtractType.GL_BALANCE);
+                    boolean verified = done && rs.getBoolean("verification_done");
+                    List<String> issues = Arrays.stream((Object[]) rs.getArray("review_pns").getArray())
+                            .map(Object::toString).toList();
+                    String verificationStatus;
+                    if (verified) {
+                        verificationStatus = issues.isEmpty() ? "PASSED" : "REVIEW_REQUIRED";
+                    } else {
+                        verificationStatus = done || "FAILED".equals(status) ? "NOT_RUN" : "PENDING";
+                    }
                     return new RunView(id, rs.getString("cycle"), status, rs.getString("failure"), received,
-                            done ? rs.getLong("matches") : 0, done ? rs.getLong("discrepancies") : 0);
+                            done ? rs.getLong("matches") : 0, done ? rs.getLong("discrepancies") : 0,
+                            verificationStatus, verified ? issues.size() : null, issues);
                 }).optional().orElseThrow(RunRepository::unknownRun);
     }
 
@@ -132,7 +145,8 @@ public class RunRepository {
                 new BalanceSnapshot.Key(rs.getString("loan_id"), rs.getString("balance_type"),
                         Currency.getInstance(rs.getString("currency"))),
                 BalanceComparison.Status.valueOf(rs.getString("status")), rs.getBigDecimal("authoritative_amount"),
-                rs.getBigDecimal("reported_amount"), rs.getBigDecimal("difference"));
+                rs.getBigDecimal("reported_amount"), rs.getBigDecimal("difference"),
+                rs.getBigDecimal("feeder_debit"), rs.getBigDecimal("feeder_credit"));
     }
 
     private static ResponseStatusException unknownRun() {

@@ -32,7 +32,8 @@ final class WorkingSheet {
             Sheet gl = sheet(book, "SOR", header, "PN_NUMBER", "BALANCE_TYPE", "CURRENCY", "GL_CLOSING");
             Sheet entries = sheet(book, "Entries", header, "PN_NUMBER", "BALANCE_TYPE", "CURRENCY", "ENTRIES_CLOSING");
             Sheet ws = sheet(book, "WS", header, "PN_NUMBER", "BALANCE_TYPE", "CURRENCY", "GL_CLOSING",
-                    "ENTRIES_CLOSING", "WS_DIFF_GL_MINUS_ENTRIES", "REQUIRED_CHANGE_ENTRIES_MINUS_GL", "STATUS");
+                    "ENTRIES_CLOSING", "WS_DIFF_GL_MINUS_ENTRIES", "REQUIRED_CHANGE_ENTRIES_MINUS_GL", "STATUS",
+                    "FDR_DEBIT", "FDR_CREDIT");
             book.setActiveSheet(2);
 
             while (comparisons.hasNext()) {
@@ -48,10 +49,18 @@ final class WorkingSheet {
                     writeValue(row, 6, "ROUND(E" + n + "-D" + n + "," + scale + ")", result.difference(), numeric, money);
                 }
                 row.createCell(7).setCellValue(result.status().name());
+                feederAmount(row, 8, result.feederDebit(), money);
+                feederAmount(row, 9, result.feederCredit(), money);
             }
             try (var output = Files.newOutputStream(path)) {
                 book.write(output);
             }
+        }
+    }
+
+    private static void feederAmount(Row row, int column, BigDecimal amount, CellStyle money) {
+        if (amount != null) {
+            writeValue(row, column, null, amount, amount.stripTrailingZeros().precision() <= 14, money);
         }
     }
 
