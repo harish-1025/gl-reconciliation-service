@@ -49,7 +49,10 @@ public class RunWorker {
             if (execution.getStatus() == BatchStatus.COMPLETED) {
                 runs.complete(id);
             } else {
-                String message = "Workbook import failed. Check the input format and duplicate balance keys.";
+                String message = execution.getStepExecutions().stream()
+                        .filter(step -> step.getStatus() == BatchStatus.FAILED)
+                        .map(step -> "Step " + step.getStepName() + " failed. See application log for run " + id)
+                        .findFirst().orElse("Batch job failed. See application log for run " + id);
                 for (var failure : execution.getAllFailureExceptions()) {
                     for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
                         if (cause instanceof IllegalArgumentException && cause.getMessage() != null) {

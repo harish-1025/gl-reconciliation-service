@@ -1,6 +1,6 @@
 # GL reconciliation service
 
-An analyst receives two extracts for one close-of-business cycle. The service accepts each workbook separately, compares the balances when both have arrived, and returns discrepancies for review. This milestone runs as one Spring Boot application with a Spring Batch worker and PostgreSQL. All committed examples are synthetic.
+An analyst receives two extracts for one close-of-business cycle. After both uploads arrive, a Spring Batch job compares the balances, prepares an Excel working sheet and generates a feeder draft for review. This runs as one Spring Boot application with PostgreSQL. All committed examples are synthetic.
 
 ## Run the example
 
@@ -31,12 +31,28 @@ Invoke-RestMethod "$base/$id/discrepancies?offset=0&limit=100" | ConvertTo-Json 
 
 In Postman, create the run with the same JSON body, then send the two uploads as `POST` requests. For each one, select **Body → form-data**, choose **File** for the `file` field and attach the corresponding workbook.
 
+Once the run is `COMPLETED`, use **Send and Download** on either GET request below, or run:
+
+```powershell
+Invoke-WebRequest "$base/$id/artifacts/worksheet" -OutFile WorkingSheet.xlsx
+Invoke-WebRequest "$base/$id/artifacts/feeder-draft" -OutFile GLFeeder_DRAFT.csv
+```
+
 ## From upload to result
 
 1. **Create the run.** `POST /api/runs` creates a run ID and associates it with the supplied cycle. Use that ID for both extracts. The analyst selects inputs from the same business cycle.
 2. **Upload each workbook.** The two upload endpoints accept multipart XLSX files in either order and return HTTP 202 when accepted. The first upload leaves the run in `WAITING`. The second moves it to `READY`. An identical repeat upload for the same slot is safe. Different bytes in an occupied slot return HTTP 409.
 3. **Import and compare.** The worker claims a ready run and sets it to `PROCESSING`. Two Spring Batch steps read workbooks using Apache POI and write balances to PostgreSQL in transactions of 100 rows by default. A third step pairs balances by loan ID, balance type and currency, compares them using Java `BigDecimal`, and stores the results.
-4. **Review.** `GET /api/runs/{id}` returns the status and completed counts. `GET /api/runs/{id}/discrepancies` returns mismatches and missing counterparts once the run completes. It supports `offset` and `limit` (maximum 500 per page). Both values are needed to calculate a difference. A missing counterpart has a null difference and needs analyst review.
+4. **Export.** Two further Spring Batch steps, `prepareWorksheet` and `prepareFeederDraft`, each run a tasklet (one file-writing operation). They read this run's persisted comparisons in key order through a JDBC cursor. Apache POI writes the workbook, and Apache Commons CSV writes the draft. Each step finishes its temporary file before moving it into place.
+5. **Review.** `GET /api/runs/{id}` returns the status and completed counts. `GET /api/runs/{id}/discrepancies` returns mismatches and missing counterparts once the run completes. It supports `offset` and `limit` (maximum 500 per page). A missing counterpart has a null difference and needs analyst review.
+
+### Read the working sheet and draft
+
+- **SOR** shows GL closing balances. **Entries** shows source-of-truth closing balances. **WS** pairs them by PN, balance type and currency, with a row for every comparison. A missing source cell and its differences stay blank.
+- **WS_DIFF_GL_MINUS_ENTRIES** follows the sign of the manual worksheet. **REQUIRED_CHANGE_ENTRIES_MINUS_GL** is the existing API difference, the signed change needed to bring the reported GL balance to the source amount. For sample L101 / ACCPRINCIPALINT / INR, GL 95 and Entries 100 give worksheet DIFF **−5** and required change **+5**.
+- Ordinary numeric rows link WS to the source tabs using Excel formulas and include cached results. When the amounts exceed the workbook's safe calculation precision, the entire row's amounts are written as exact decimal text. The persisted Java decimal result supplies the draft in either case.
+- The CSV has one row per nonzero, two-sided mismatch. A run with no eligible rows produces a header-only CSV. Each row carries its run ID, cycle and `DRAFT_PENDING_MAPPING` status. Debit, credit and GL account are intentionally blank until the posting mapping is agreed. Free-text identifiers beginning with a spreadsheet formula marker receive a protective apostrophe in the review CSV.
+- Both downloads require a completed run (HTTP 409 while waiting, processing or failed). A completed run from an older version without saved exports returns HTTP 404 for its downloads. Start a fresh run to generate its files.
 
 ### Workbook contract
 
@@ -55,11 +71,11 @@ The first three columns contain text. Amounts can be numeric cells or decimal te
 | L101 | ACCPRINCIPALINT | 100.00 | 95.00 | +5.00 |
 | L102 | DUEPRINCIPALINT | 80.00 | 85.00 | -5.00 |
 
-These are normalized closing-balance examples. Adapting raw transaction extracts requires the source-specific column mapping and aggregation rules. The signed difference describes the required change to the reported balance. A future verification service and an agreed debit/credit posting map are needed for feeder generation and client handoff.
+These are normalized closing-balance examples. Reproducing transaction-level debit and credit pivots requires debit and credit movements in the input. Verification and client posting rules are separate from this review draft.
 
 ### Storage and recovery
 
-Set `UPLOAD_DIR` to choose the runtime upload directory (default `./data/uploads`). Each run has a subdirectory with server-generated filenames. PostgreSQL holds the run, input references and checksums, imported balances, results and Spring Batch job metadata. The Compose database uses a named volume. Keep both the database and upload directory if the application restarts.
+Set `UPLOAD_DIR` to choose the runtime upload directory (default `./data/uploads`). Each run has a subdirectory with server-generated input filenames. Set `OUTPUT_DIR` for generated files (default `./output/<run-id>/`, where the run ID is appended to the configured directory). PostgreSQL holds the run, input references and checksums, imported balances, results and Spring Batch job metadata. Keep the database volume and both file directories across restarts.
 
 Run one application instance in this milestone. Ready runs survive a restart. If the worker stops during processing, the next startup marks that run failed. Submit a fresh run after fixing a failed input. Results are available only after completion.
 
@@ -74,7 +90,7 @@ Start under `reconciliation-service/src/main/java/dev/reconciliation/`.
 | `repository` | SQL for run state and result queries in `RunRepository` |
 | `entity` | Java records for balance keys, amounts, comparisons and run responses |
 | `batch` | Worker that picks up ready runs and reader that maps worksheet rows to records |
-| `configuration` | Definition of the three batch steps, transaction sizes and JDBC writers |
+| `configuration` | Definition of the five batch steps, transaction sizes and JDBC writers |
 
 `mvn verify` runs calculation and multipart HTTP integration tests. The default test database is H2. To exercise an isolated PostgreSQL test database, pass `-Dit.jdbc.url=...`, `-Dit.jdbc.user=...` and `-Dit.jdbc.password=...` to Maven. The packaged app defaults to PostgreSQL. Use `DB_URL`, `DB_USER` and `DB_PASSWORD` to override the connection.
 

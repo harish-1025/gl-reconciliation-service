@@ -5,6 +5,7 @@ import dev.reconciliation.entity.BalanceSnapshot;
 import dev.reconciliation.entity.ExtractType;
 import dev.reconciliation.entity.RunView;
 import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 import org.springframework.web.server.ResponseStatusException;
@@ -14,13 +15,18 @@ import java.util.Currency;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.stream.Stream;
 
 @Repository
 public class RunRepository {
     private final JdbcClient db;
+    private final JdbcTemplate jdbc;
 
-    public RunRepository(JdbcClient db) {
+    public RunRepository(JdbcClient db, JdbcTemplate jdbc) {
         this.db = db;
+        this.jdbc = jdbc;
     }
 
     public UUID create(String cycle) {
@@ -105,12 +111,28 @@ public class RunRepository {
         return db.sql("""
                 select * from recon_result where run_id=? and status<>'MATCHED'
                 order by loan_id, balance_type, currency limit ? offset ?
-                """).params(id,limit,offset).query((rs,n) -> new BalanceComparison(
-                        new BalanceSnapshot.Key(rs.getString("loan_id"), rs.getString("balance_type"),
-                                Currency.getInstance(rs.getString("currency"))),
-                        BalanceComparison.Status.valueOf(rs.getString("status")),
-                        rs.getBigDecimal("authoritative_amount"), rs.getBigDecimal("reported_amount"),
-                        rs.getBigDecimal("difference"))).list();
+                """).params(id,limit,offset).query(RunRepository::comparison).list();
+    }
+
+    /** The export step consumes and closes this cursor in its batch transaction. */
+    public Stream<BalanceComparison> exportRows(UUID id, boolean feederOnly) {
+        String sql = "select * from recon_result where run_id=?"
+                + (feederOnly ? " and status='MISMATCH' and difference<>0" : "")
+                + " order by loan_id, balance_type, currency";
+        return jdbc.queryForStream(connection -> {
+            var statement = connection.prepareStatement(sql);
+            statement.setObject(1, id);
+            statement.setFetchSize(250);
+            return statement;
+        }, RunRepository::comparison);
+    }
+
+    private static BalanceComparison comparison(ResultSet rs, int rowNumber) throws SQLException {
+        return new BalanceComparison(
+                new BalanceSnapshot.Key(rs.getString("loan_id"), rs.getString("balance_type"),
+                        Currency.getInstance(rs.getString("currency"))),
+                BalanceComparison.Status.valueOf(rs.getString("status")), rs.getBigDecimal("authoritative_amount"),
+                rs.getBigDecimal("reported_amount"), rs.getBigDecimal("difference"));
     }
 
     private static ResponseStatusException unknownRun() {

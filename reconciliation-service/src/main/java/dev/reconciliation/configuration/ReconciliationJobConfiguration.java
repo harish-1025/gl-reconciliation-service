@@ -4,6 +4,8 @@ import dev.reconciliation.batch.WorkbookBalanceReader;
 import dev.reconciliation.entity.*;
 import dev.reconciliation.service.ReconciliationService;
 import dev.reconciliation.service.UploadService;
+import dev.reconciliation.service.ArtifactService;
+import org.springframework.batch.infrastructure.repeat.RepeatStatus;
 import org.springframework.batch.core.configuration.annotation.StepScope;
 import org.springframework.batch.core.job.Job;
 import org.springframework.batch.core.job.builder.JobBuilder;
@@ -93,7 +95,7 @@ public class ReconciliationJobConfiguration {
     }
 
     @Bean
-    Job reconcile(JobRepository jobs, PlatformTransactionManager transactions,
+    Job reconcile(JobRepository jobs, PlatformTransactionManager transactions, ArtifactService artifacts,
                   WorkbookBalanceReader workbookReader, ItemWriter<BalanceSnapshot> balanceWriter,
                   JdbcCursorItemReader<BalanceComparison> comparisonReader, ItemWriter<BalanceComparison> resultWriter,
                   @Value("${reconciliation.chunk-size}") int chunkSize) {
@@ -101,7 +103,18 @@ public class ReconciliationJobConfiguration {
         Step gl = importStep(ExtractType.GL_BALANCE, jobs, transactions, chunkSize, workbookReader, balanceWriter);
         Step compare = new StepBuilder("compare",jobs).<BalanceComparison,BalanceComparison>chunk(chunkSize)
                 .transactionManager(transactions).reader(comparisonReader).writer(resultWriter).build();
-        return new JobBuilder("reconcile",jobs).start(entries).next(gl).next(compare).build();
+        Step worksheet = exportStep("prepareWorksheet", RunArtifact.WORKSHEET, jobs, transactions, artifacts);
+        Step draft = exportStep("prepareFeederDraft", RunArtifact.FEEDER_DRAFT, jobs, transactions, artifacts);
+        return new JobBuilder("reconcile",jobs).start(entries).next(gl).next(compare).next(worksheet).next(draft).build();
+    }
+
+    private Step exportStep(String name, RunArtifact artifact, JobRepository jobs,
+                            PlatformTransactionManager transactions, ArtifactService artifacts) {
+        return new StepBuilder(name, jobs).tasklet((contribution, context) -> {
+            String id = contribution.getStepExecution().getJobParameters().getString("runId");
+            artifacts.generate(UUID.fromString(id), artifact);
+            return RepeatStatus.FINISHED;
+        }, transactions).build();
     }
 
     private Step importStep(ExtractType source, JobRepository jobs, PlatformTransactionManager transactions, int size,

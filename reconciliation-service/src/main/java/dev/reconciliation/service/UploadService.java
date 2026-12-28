@@ -27,9 +27,9 @@ public class UploadService {
     private final RunRepository runs;
     private final Path root;
 
-    public UploadService(RunRepository runs, @Value("${reconciliation.upload-dir}") Path root) {
+    public UploadService(RunRepository runs, @Value("${reconciliation.upload-dir}") String root) {
         this.runs = runs;
-        this.root = root.toAbsolutePath().normalize();
+        this.root = Path.of(root).toAbsolutePath().normalize();
     }
 
     @Transactional(rollbackFor = IOException.class)
