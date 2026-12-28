@@ -49,3 +49,11 @@ create table if not exists recon_review_pn (
     loan_id varchar(100) not null,
     primary key (run_id, loan_id)
 );
+
+alter table recon_balance add column if not exists source_row integer;
+alter table recon_balance add column if not exists product_code varchar(100);
+alter table recon_balance add column if not exists cost_center varchar(100);
+alter table recon_balance add column if not exists branch varchar(100);
+alter table recon_run add column if not exists execution_date date;
+alter table recon_run add column if not exists feeder_status varchar(25);
+alter table recon_run add column if not exists feeder_message varchar(300);

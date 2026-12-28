@@ -34,6 +34,11 @@ public class ArtifactController {
         return download(id, RunArtifact.FEEDER_DRAFT);
     }
 
+    @GetMapping("/feeder")
+    public ResponseEntity<Resource> feeder(@PathVariable UUID id) {
+        return download(id, RunArtifact.FINAL_FEEDER);
+    }
+
     private ResponseEntity<Resource> download(UUID id, RunArtifact artifact) {
         var file = new FileSystemResource(artifacts.download(id, artifact));
         return ResponseEntity.ok().contentType(MediaType.parseMediaType(artifact.mediaType))

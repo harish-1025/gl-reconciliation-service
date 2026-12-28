@@ -13,13 +13,16 @@ import java.util.*;
 public class WorkbookBalanceReader extends AbstractItemCountingItemStreamItemReader<BalanceSnapshot> {
     private static final List<String> REQUIRED = List.of("loan_id", "balance_type", "currency", "amount");
     private final Path input;
+    private final boolean gl;
+    private final DataFormatter formatter = new DataFormatter(Locale.ROOT);
     private Workbook workbook;
     private Iterator<Row> rows;
     private final Map<String, Integer> columns = new HashMap<>();
     private boolean foundBalance;
 
-    public WorkbookBalanceReader(Path input) {
+    public WorkbookBalanceReader(Path input, boolean gl) {
         this.input = input;
+        this.gl = gl;
         setName("closingBalanceWorkbook");
     }
 
@@ -43,6 +46,17 @@ public class WorkbookBalanceReader extends AbstractItemCountingItemStreamItemRea
                     }
                 }
             }
+            if (gl) {
+                alias("loan_id", "PN_NUMBER");
+                alias("balance_type", "ASSET_TYPE");
+                alias("currency", "GL_CCY");
+                alias("amount", "OSBAL");
+                alias("debit", "DEBIT_AMOUNT");
+                alias("credit", "CREDIT_AMOUNT");
+                alias("product_code", "BDO_PROD");
+                alias("cost_center", "GL_COST_CENTER");
+                alias("branch", "GL_BRANCH");
+            }
             if (!columns.keySet().containsAll(REQUIRED)) {
                 throw new IllegalArgumentException("Required columns: " + REQUIRED);
             }
@@ -64,7 +78,8 @@ public class WorkbookBalanceReader extends AbstractItemCountingItemStreamItemRea
                     if (amount == null) throw new IllegalArgumentException("Missing amount");
                     foundBalance = true;
                     return new BalanceSnapshot(key, amount, decimal(row, "debit"), decimal(row, "credit"),
-                            decimal(row, "opening_balance"));
+                            decimal(row, "opening_balance"), row.getRowNum() + 1,
+                            code(row, "product_code"), code(row, "cost_center"), code(row, "branch"));
                 } catch (IllegalArgumentException invalid) {
                     throw new IllegalArgumentException("Invalid worksheet row " + (row.getRowNum()+1)
                             + ": " + invalid.getMessage(), invalid);
@@ -75,6 +90,23 @@ public class WorkbookBalanceReader extends AbstractItemCountingItemStreamItemRea
             throw new IllegalArgumentException("Workbook contains no balance rows");
         }
         return null;
+    }
+
+    private void alias(String canonical, String extractHeader) {
+        if (columns.containsKey(extractHeader)) columns.putIfAbsent(canonical, columns.get(extractHeader));
+    }
+
+    private String code(Row row, String name) {
+        Integer index = columns.get(name);
+        if (!gl || index == null) return null;
+        Cell cell = row.getCell(index, Row.MissingCellPolicy.RETURN_BLANK_AS_NULL);
+        if (cell == null) return null;
+        if (cell.getCellType() != CellType.STRING && cell.getCellType() != CellType.NUMERIC) {
+            throw new IllegalArgumentException("Expected a code in " + name);
+        }
+        String value = formatter.formatCellValue(cell).strip();
+        if (value.length() > 100) throw new IllegalArgumentException("Invalid length for " + name);
+        return value.isEmpty() ? null : value;
     }
 
     private BigDecimal decimal(Row row, String name) {

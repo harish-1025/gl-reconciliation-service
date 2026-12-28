@@ -235,8 +235,40 @@ class WorkbookRunApiTest {
     }
 
     private String createRun() {
+        return createRun(Map.of("cycle","DEMO-" + UUID.randomUUID()));
+    }
+
+    private String createRun(Map<String,String> metadata) {
         return api.post().uri("/api/runs").contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of("cycle","DEMO-" + UUID.randomUUID())).retrieve().body(JsonNode.class).get("id").asString();
+                .body(metadata).retrieve().body(JsonNode.class).get("id").asString();
+    }
+
+    @Test
+    void finalFeederMatchesTheExpectedClientCsvAcrossSixTypesAndTwoCurrencies() throws Exception {
+        String id = createRun(Map.of("cycle", "different-from-execution-date", "executionDate", "2026-11-06"));
+        upload(id, "gl-balance", new ClassPathResource("samples/feeder/GL_Balance.xlsx"));
+        upload(id, "entries-interest", new ClassPathResource("samples/feeder/Entries_Interest.xlsx"));
+        var run = terminalRun(id);
+        assertEquals("COMPLETED", run.get("status").asString(), run::toString);
+        assertEquals("PREPARED", run.get("feederStatus").asString(), run::toString);
+        var response = api.get().uri("/api/runs/{id}/artifacts/feeder", id).retrieve().toEntity(byte[].class);
+        assertEquals("GLFeeder.csv", response.getHeaders().getContentDisposition().getFilename());
+        String actual = new String(response.getBody(), StandardCharsets.UTF_8);
+        var expected = new ClassPathResource("samples/feeder/GLFeeder_expected.csv");
+        assertEquals(expected.getContentAsString(StandardCharsets.UTF_8).lines().toList(), actual.lines().toList());
+    }
+
+    @Test
+    void incompleteLookupDoesNotPublishAPartialFinalFile() {
+        String id = createRun(Map.of("cycle", "demo", "executionDate", "2026-11-06"));
+        upload(id, "entries-interest", new ClassPathResource("samples/verification/Entries_Interest.xlsx"));
+        upload(id, "gl-balance", new ClassPathResource("samples/verification/GL_Balance.xlsx"));
+        var run = terminalRun(id);
+        assertEquals("COMPLETED", run.get("status").asString(), run::toString);
+        assertEquals("NEEDS_INPUT", run.get("feederStatus").asString(), run::toString);
+        assertTrue(artifact(id, "worksheet").length > 0);
+        assertEquals(409, assertThrows(RestClientResponseException.class, () -> artifact(id, "feeder"))
+                .getStatusCode().value());
     }
 
     private JsonNode upload(String id, String endpoint, Resource file) {

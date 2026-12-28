@@ -9,6 +9,7 @@ import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.io.IOException;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
 
@@ -23,7 +24,7 @@ public class RunController {
         this.uploads = uploads;
     }
 
-    public record CreateRun(String cycle) {}
+    public record CreateRun(String cycle, LocalDate executionDate) {}
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
@@ -31,7 +32,7 @@ public class RunController {
         if (request.cycle() == null || request.cycle().isBlank() || request.cycle().length() > 80) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Supply a cycle of 1 to 80 characters");
         }
-        return runs.view(runs.create(request.cycle().strip()));
+        return runs.view(runs.create(request.cycle().strip(), request.executionDate()));
     }
 
     @PostMapping(value="/{id}/gl-balance", consumes="multipart/form-data")

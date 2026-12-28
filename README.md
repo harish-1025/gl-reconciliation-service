@@ -1,6 +1,6 @@
 # GL reconciliation service
 
-An analyst receives two extracts for one close-of-business cycle. After both uploads arrive, a Spring Batch job compares the balances, prepares an Excel working sheet and generates a feeder draft for review. This runs as one Spring Boot application with PostgreSQL. All committed examples are synthetic.
+An analyst receives two extracts for one close-of-business cycle. After both uploads arrive, a Spring Batch job compares the balances, prepares an Excel working sheet, verifies the adjustments and exports the feeder. This runs as one Spring Boot application with PostgreSQL. All committed examples are synthetic.
 
 ## Run the example
 
@@ -39,6 +39,18 @@ Invoke-WebRequest "$base/$id/artifacts/feeder-draft" -OutFile GLFeeder_DRAFT.csv
 ```
 
 ## From upload to result
+
+### Prepare the client GLFeeder.csv
+
+1. Create a run with the execution date, for example `{"cycle":"NOV-COB","executionDate":"2026-11-06"}`.
+2. Upload the two workbooks from [samples/feeder](samples/feeder) using the usual GL and Entries endpoints. On the GL workbook supply the product code, cost center and branch as well as the movement data. The normalized column names are `product_code`, `cost_center` and `branch`. The reader also accepts `BDO_PROD`, `GL_COST_CENTER` and `GL_BRANCH`. The sample shows the GL extract column names. Use text for PN and identifiers with leading zeros.
+3. Check `GET /api/runs/{id}`. Once the run is `COMPLETED` and `feederStatus` is `PREPARED`, use **Send and Download** on `GET /api/runs/{id}/artifacts/feeder`. Compare the download with [the expected CSV](samples/feeder/GLFeeder_expected.csv). The synthetic example produces seven rows across six balance types and two currencies.
+
+The final batch step reads the same persisted values used to write WS. For the six supported interest balance types, a nonzero worksheet DIFF selects one row per PN, balance type and currency. A zero or missing DIFF is excluded. FDR debit and credit go directly into DEBIT_AMOUNT and CREDIT_AMOUNT, retaining their signs and decimal values. The metadata lookup uses the first GL input row for the exact PN and worksheet currency, preserving the original upload order. BOOKING_DATE is the supplied execution date in day-month-year format. Flag is R. Both ICBS account fields and FileUpload_Date are empty as in the reference layout.
+
+Verification results remain available for analyst review before handoff. Preparing the CSV does not post entries. If a selected row lacks a feeder amount or any required GL lookup field, the entire final download is withheld, the run reports `NEEDS_INPUT` with a message, and the worksheet and draft remain available. With no qualifying rows a requested export contains just the header. Omitting the execution date preserves the existing worksheet/draft workflow (`NOT_REQUESTED`).
+
+### Batch workflow
 
 1. **Create the run.** `POST /api/runs` creates a run ID and associates it with the supplied cycle. Use that ID for both extracts. The analyst selects inputs from the same business cycle.
 2. **Upload each workbook.** The two upload endpoints accept multipart XLSX files in either order and return HTTP 202 when accepted. The first upload leaves the run in `WAITING`. The second moves it to `READY`. An identical repeat upload for the same slot is safe. Different bytes in an occupied slot return HTTP 409.
@@ -117,7 +129,7 @@ Start under `reconciliation-service/src/main/java/dev/reconciliation/`.
 | `repository` | SQL for run state and result queries in `RunRepository` |
 | `entity` | Java records for balance keys, amounts, comparisons and run responses |
 | `batch` | Worker that picks up ready runs and reader that maps worksheet rows to records |
-| `configuration` | Definition of the six batch steps, transaction sizes and JDBC writers |
+| `configuration` | Definition of the seven batch steps, transaction sizes and JDBC writers |
 
 `mvn verify` runs calculation and multipart HTTP integration tests. The default test database is H2. To exercise an isolated PostgreSQL test database, pass `-Dit.jdbc.url=...`, `-Dit.jdbc.user=...` and `-Dit.jdbc.password=...` to Maven. The packaged app defaults to PostgreSQL. Use `DB_URL`, `DB_USER` and `DB_PASSWORD` to override the connection.
 

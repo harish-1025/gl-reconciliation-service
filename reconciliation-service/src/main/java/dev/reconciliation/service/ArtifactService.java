@@ -22,33 +22,50 @@ import java.util.UUID;
 public class ArtifactService {
     private final RunRepository runs;
     private final Path root;
+    private final ClientFeederWriter clientFeeder;
 
-    public ArtifactService(RunRepository runs, @Value("${reconciliation.output-dir}") String root) {
+    public ArtifactService(RunRepository runs, ClientFeederWriter clientFeeder,
+                           @Value("${reconciliation.output-dir}") String root) {
         this.runs = runs;
+        this.clientFeeder = clientFeeder;
         this.root = Path.of(root).toAbsolutePath().normalize();
     }
 
     public void generate(UUID id, RunArtifact artifact) throws IOException {
         var run = runs.view(id);
+        if (artifact == RunArtifact.FINAL_FEEDER && run.executionDate() == null) return;
         Path folder = Files.createDirectories(root.resolve(id.toString()));
         Path temporary = Files.createTempFile(folder, artifact.filename, ".part");
         try {
-            try (var rows = runs.exportRows(id, artifact == RunArtifact.FEEDER_DRAFT)) {
-                if (artifact == RunArtifact.WORKSHEET) {
-                    WorkingSheet.write(temporary, id, run.cycle(), rows.iterator());
-                } else {
-                    writeDraft(temporary, id, run.cycle(), rows.iterator());
+            if (artifact == RunArtifact.FINAL_FEEDER) {
+                String missingInput = clientFeeder.write(id, run.executionDate(), temporary);
+                if (missingInput != null) {
+                    runs.feederStatus(id, "NEEDS_INPUT", missingInput);
+                    return;
+                }
+            } else {
+                try (var rows = runs.exportRows(id, artifact == RunArtifact.FEEDER_DRAFT)) {
+                    if (artifact == RunArtifact.WORKSHEET) {
+                        WorkingSheet.write(temporary, id, run.cycle(), rows.iterator());
+                    } else {
+                        writeDraft(temporary, id, run.cycle(), rows.iterator());
+                    }
                 }
             }
             Files.move(temporary, folder.resolve(artifact.filename), StandardCopyOption.REPLACE_EXISTING);
+            if (artifact == RunArtifact.FINAL_FEEDER) runs.feederStatus(id, "PREPARED", null);
         } finally {
             Files.deleteIfExists(temporary);
         }
     }
 
     public Path download(UUID id, RunArtifact artifact) {
-        if (!"COMPLETED".equals(runs.view(id).status())) {
+        var run = runs.view(id);
+        if (!"COMPLETED".equals(run.status())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Downloads require a completed run");
+        }
+        if (artifact == RunArtifact.FINAL_FEEDER && !"PREPARED".equals(run.feederStatus())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Feeder status: " + run.feederStatus());
         }
         Path path = root.resolve(id.toString()).resolve(artifact.filename);
         if (!Files.isRegularFile(path)) {

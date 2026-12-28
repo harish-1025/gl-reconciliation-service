@@ -18,6 +18,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.LocalDate;
 import java.util.stream.Stream;
 
 @Repository
@@ -30,9 +31,11 @@ public class RunRepository {
         this.jdbc = jdbc;
     }
 
-    public UUID create(String cycle) {
+    public UUID create(String cycle, LocalDate executionDate) {
         UUID id = UUID.randomUUID();
-        db.sql("insert into recon_run(id, cycle, status) values (?, ?, 'WAITING')").params(id, cycle).update();
+        db.sql("insert into recon_run(id,cycle,status,execution_date,feeder_status) values (:id,:cycle,'WAITING',:date,:feeder)")
+                .param("id", id).param("cycle", cycle).param("date", executionDate, java.sql.Types.DATE)
+                .param("feeder", executionDate == null ? "NOT_REQUESTED" : "PENDING").update();
         return id;
     }
 
@@ -44,6 +47,7 @@ public class RunRepository {
     public RunView view(UUID id) {
         return db.sql("""
                 select r.id, r.cycle, r.status, r.failure, r.verification_done,
+                    r.execution_date, coalesce(r.feeder_status,'NOT_REQUESTED') feeder_status, r.feeder_message,
                     array(select p.loan_id from recon_review_pn p where p.run_id=r.id
                           and r.status='COMPLETED' order by p.loan_id) review_pns,
                     exists(select 1 from recon_upload where run_id=r.id and source='ENTRIES_INTEREST') has_entries,
@@ -68,7 +72,9 @@ public class RunRepository {
                     }
                     return new RunView(id, rs.getString("cycle"), status, rs.getString("failure"), received,
                             done ? rs.getLong("matches") : 0, done ? rs.getLong("discrepancies") : 0,
-                            verificationStatus, verified ? issues.size() : null, issues);
+                            verificationStatus, verified ? issues.size() : null, issues,
+                            rs.getObject("execution_date", LocalDate.class), rs.getString("feeder_status"),
+                            rs.getString("feeder_message"));
                 }).optional().orElseThrow(RunRepository::unknownRun);
     }
 
@@ -102,6 +108,11 @@ public class RunRepository {
 
     public void complete(UUID id) {
         db.sql("update recon_run set status='COMPLETED' where id=?").param(id).update();
+    }
+
+    public void feederStatus(UUID id, String status, String message) {
+        db.sql("update recon_run set feeder_status=:status, feeder_message=:message where id=:id")
+                .param("status", status).param("message", message, java.sql.Types.VARCHAR).param("id", id).update();
     }
 
     public void fail(UUID id, String reason) {

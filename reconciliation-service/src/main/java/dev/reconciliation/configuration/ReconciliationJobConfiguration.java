@@ -34,7 +34,8 @@ public class ReconciliationJobConfiguration {
     @StepScope
     WorkbookBalanceReader workbookReader(UploadService uploads, @Value("#{jobParameters['runId']}") String id,
                                          @Value("#{stepExecution.stepName}") String stepName) {
-        return new WorkbookBalanceReader(uploads.path(UUID.fromString(id), ExtractType.valueOf(stepName)));
+        ExtractType source = ExtractType.valueOf(stepName);
+        return new WorkbookBalanceReader(uploads.path(UUID.fromString(id), source), source == ExtractType.GL_BALANCE);
     }
 
     @Bean
@@ -43,8 +44,9 @@ public class ReconciliationJobConfiguration {
                                               @Value("#{stepExecution.stepName}") String stepName) {
         UUID runId = UUID.fromString(id);
         return chunk -> jdbc.batchUpdate("""
-                insert into recon_balance(run_id,source,loan_id,balance_type,currency,amount,debit,credit,opening_balance)
-                values(?,?,?,?,?,?,?,?,?)
+                insert into recon_balance(run_id,source,loan_id,balance_type,currency,amount,debit,credit,opening_balance,
+                    source_row,product_code,cost_center,branch)
+                values(?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """, chunk.getItems(), chunk.size(), (ps, row) -> {
                     ps.setObject(1, runId);
                     ps.setString(2, stepName);
@@ -55,6 +57,10 @@ public class ReconciliationJobConfiguration {
                     ps.setBigDecimal(7, row.debit());
                     ps.setBigDecimal(8, row.credit());
                     ps.setBigDecimal(9, row.openingBalance());
+                    ps.setInt(10, row.sourceRow());
+                    ps.setString(11, row.productCode());
+                    ps.setString(12, row.costCenter());
+                    ps.setString(13, row.branch());
                 });
     }
 
@@ -118,13 +124,14 @@ public class ReconciliationJobConfiguration {
                 .transactionManager(transactions).reader(comparisonReader).writer(resultWriter).build();
         Step worksheet = exportStep("prepareWorksheet", RunArtifact.WORKSHEET, jobs, transactions, artifacts);
         Step draft = exportStep("prepareFeederDraft", RunArtifact.FEEDER_DRAFT, jobs, transactions, artifacts);
+        Step feeder = exportStep("prepareClientFeeder", RunArtifact.FINAL_FEEDER, jobs, transactions, artifacts);
         Step verify = new StepBuilder("verifyAdjustments", jobs).tasklet((contribution, context) -> {
             String id = contribution.getStepExecution().getJobParameters().getString("runId");
             verification.verify(UUID.fromString(id));
             return RepeatStatus.FINISHED;
         }, transactions).build();
         return new JobBuilder("reconcile",jobs).start(entries).next(gl).next(compare).next(worksheet)
-                .next(verify).next(draft).build();
+                .next(verify).next(draft).next(feeder).build();
     }
 
     private Step exportStep(String name, RunArtifact artifact, JobRepository jobs,
